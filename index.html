@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Resgate Em Alto Mar: Movido a Energia Solar</title>
+    <style>
+        body {
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background: linear-gradient(135deg, #05141a, #112a36, #1b3845);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #ecf0f1;
+            overflow: hidden;
+            user-select: none;
+        }
+        .painel {
+            text-align: center;
+            margin-bottom: 15px;
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(12px);
+            padding: 10px 30px;
+            border-radius: 15px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.4);
+            z-index: 10;
+        }
+        h2 {
+            margin: 0;
+            color: #00d2ff;
+            text-shadow: 0 0 15px rgba(0, 210, 255, 0.8);
+            font-size: 28px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+        p { 
+            margin: 5px 0 0 0; 
+            color: #bdc3c7; 
+            font-size: 14px;
+        }
+        canvas {
+            background: linear-gradient(180deg, #0077b6 0%, #03045e 100%);
+            border: 4px solid rgba(255, 255, 255, 0.15);
+            border-radius: 20px;
+            box-shadow: 0 0 40px rgba(0, 119, 182, 0.6);
+            cursor: pointer;
+            max-width: 95vw;
+            max-height: 82vh;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="painel">
+        <h2>Resgate Em Alto Mar 🌊☀️</h2>
+        <p>Fuja do óleo, salve os animais, melhore seu barco e lute contra a tempestade!</p>
+    </div>
+
+    <canvas id="gameCanvas" width="1920" height="1080"></canvas>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+
+        // --- SISTEMA DE ÁUDIO (SINTETIZADOR) ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            if (type === 'coin') {
+                osc.type = 'sine'; osc.frequency.setValueAtTime(800, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'hit') {
+                osc.type = 'sawtooth'; osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 0.2);
+                gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.2);
+            } else if (type === 'rescue') {
+                osc.type = 'triangle'; osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+                osc.frequency.linearRampToValueAtTime(800, audioCtx.currentTime + 0.15);
+                osc.frequency.linearRampToValueAtTime(1200, audioCtx.currentTime + 0.3);
+                gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+            } else if (type === 'lightning') {
+                osc.type = 'square'; osc.frequency.setValueAtTime(100, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(20, audioCtx.currentTime + 0.5);
+                gainNode.gain.setValueAtTime(0.5, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.5);
+            }
+        }
+
+        // --- ESTADOS E RECORDE ---
+        let gameState = "MENU"; // MENU, PLAYING, GAMEOVER, SHOP, QUIZ, QUIZ_END
+        let score = 0;
+        let highScore = parseInt(localStorage.getItem("ocean_rescue_highscore")) || 0;
+        let totalScrap = parseInt(localStorage.getItem("ocean_rescue_scrap")) || 0;
+        let isNewRecord = false;
+        
+        let upgrades = JSON.parse(localStorage.getItem("ocean_rescue_upgrades")) || { battery: 1, solar: 1, hull: 1 };
+        let getMaxBattery = () => 100 + (upgrades.battery - 1) * 30;
+        
+        let battery = getMaxBattery();
+        let gameSpeedMult = 1;
+        let frameCount = 0;
+        let nightOpacity = 0;
+        let isNight = false;
+        let windDrift = 0;
+
+        // --- SISTEMA DE QUIZ ---
+        let lastQuizScore = 0;
+        let currentQuiz = null;
+        let quizFeedback = "";
+        let availableQuestions = [];
+        
+        const allQuestions = [
+            {
+                text: "Qual dos fatores abaixo representa uma das principais causas da poluição dos rios e lagos?",
+                options: ["A) Evaporação da água", "B) Despejo de esgoto sem tratamento", "C) Formação de nuvens", "D) Ciclo natural da chuva"],
+                correct: "B"
+            },
+            {
+                text: "POR QUE A RECICLAGEM É IMPORTANTE?",
+                options: ["A) Porque deixa o lixo todo jogado na rua", "B) Porque deixa a Terra mais suja e triste", "C) Porque ajuda a cuidar do planeta, deixa a cidade limpa e reaproveita materiais", "D) Porque faz com que as árvores desapareçam mais rápido"],
+                correct: "C"
+            },
+            {
+                text: "O mar é muito importante para a vida no planeta e abriga diversos animais e plantas. Qual atitude podemos ter no nosso dia a dia para ajudar a proteger os mares e evitar a poluição?",
+                options: ["A) Jogar embalagens e garrafas na praia.", "B) Jogar restos de comida e lixo no mar.", "C) Separar o lixo, reciclar e nunca jogar resíduos na praia ou no mar.", "D) Deixar o lixo na areia para que a maré leve embora."],
+                correct: "C"
+            },
+            {
+                text: "O que acontece com a maior parte do plástico que vai parar no mar e não é reciclado?",
+                options: ["A) Ele desaparece em poucos dias por causa da água salgada.", "B) Os peixes usam o plástico para construir suas casas.", "C) Ele se quebra em pedacinhos pequenos e pode fazer mal aos animais marinhos.", "D) Ele se transforma em areia e ajuda a aumentar a praia."],
+                correct: "C"
+            }
+        ];
+
+        // --- ARRAYS DE OBJETOS ---
+        const trashEmojis = ["🥤", "📦", "🥫", "🧴", "🛢️", "🥡"];
+        const obstacleEmojis = ["🪨", "🪵"];
+        const seaLifeEmojis = ["🐢", "🐬", "🐋", "🐠"];
+        
+        let trashes = [], clouds = [], powerups = [], obstacles = [], seaLife = [], enemies = [];
+        let oilSpills = [], particles = [], wakes = [], stars = [], birds = [], fishes = [], whirlpools = [];
+
+        // Geração de Estrelas
+        for(let i=0; i<100; i++) {
+            stars.push({ x: Math.random() * canvas.width, y: Math.random() * canvas.height, size: Math.random() * 2.5, twinkle: Math.random() * Math.PI * 2 });
+        }
+
+        // --- POWER-UPS E STATUS ---
+        let activeEffects = { magnet: 0, turbo: 0, oilSlow: 0 };
+
+        // --- JOGADOR ---
+        const player = {
+            x: canvas.width / 2 - 20, y: canvas.height / 2 + 150, width: 45, height: 85,
+            baseSpeed: 7.5, dx: 0, dy: 0, tilt: 0, inCloud: false, stunned: 0
+        };
+
+        // --- CONTROLES ---
+        const keys = { right: false, left: false, up: false, down: false };
+
+        document.addEventListener("keydown", (e) => {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            if (e.key === "ArrowRight") keys.right = true;
+            if (e.key === "ArrowLeft") keys.left = true;
+            if (e.key === "ArrowUp") keys.up = true;
+            if (e.key === "ArrowDown") keys.down = true;
+            
+            if (e.key === "Enter") {
+                if (gameState === "MENU" || gameState === "GAMEOVER") startGame();
+                else if (gameState === "SHOP") gameState = "MENU";
+            }
+            if ((e.key === "s" || e.key === "S") && (gameState === "MENU" || gameState === "GAMEOVER")) {
+                gameState = "SHOP";
+            }
+            
+            // Controles da Loja
+            if (gameState === "SHOP") {
+                let costBat = upgrades.battery * 150;
+                let costSol = upgrades.solar * 150;
+                let costHul = upgrades.hull * 150;
+                if (e.key === "1" && totalScrap >= costBat) { totalScrap -= costBat; upgrades.battery++; saveShop(); playSound('coin'); }
+                if (e.key === "2" && totalScrap >= costSol) { totalScrap -= costSol; upgrades.solar++; saveShop(); playSound('coin'); }
+                if (e.key === "3" && totalScrap >= costHul) { totalScrap -= costHul; upgrades.hull++; saveShop(); playSound('coin'); }
+            }
+
+            // Controles do Quiz
+            if (gameState === "QUIZ" && currentQuiz) {
+                const key = e.key.toUpperCase();
+                if (["A", "B", "C", "D"].includes(key)) {
+                    if (key === currentQuiz.correct) {
+                        playSound('rescue');
+                        battery = Math.min(getMaxBattery(), battery + 30); // Bônus por acertar
+                    } else {
+                        playSound('hit');
+                    }
+                    gameState = "PLAYING";
+                    currentQuiz = null;
+                }
+            }
+
+            // Controles do Fim das Perguntas
+            if (gameState === "QUIZ_END") {
+                if (e.key === "1") {
+                    gameState = "PLAYING";
+                } else if (e.key === "2") {
+                    gameState = "GAMEOVER";
+                    totalScrap += score;
+                    saveShop();
+                }
+            }
+        });
+
+        document.addEventListener("keyup", (e) => {
+            if (e.key === "ArrowRight") keys.right = false;
+            if (e.key === "ArrowLeft") keys.left = false;
+            if (e.key === "ArrowUp") keys.up = false;
+            if (e.key === "ArrowDown") keys.down = false;
+        });
+
+        function saveShop() {
+            localStorage.setItem("ocean_rescue_scrap", totalScrap);
+            localStorage.setItem("ocean_rescue_upgrades", JSON.stringify(upgrades));
+        }
+
+        // --- FUNÇÕES DE JOGO ---
+        function startGame() {
+            score = 0; lastQuizScore = 0; battery = getMaxBattery(); gameSpeedMult = 1; frameCount = 0;
+            isNewRecord = false; activeEffects = { magnet: 0, turbo: 0, oilSlow: 0 };
+            player.stunned = 0; windDrift = 0;
+            trashes = []; clouds = []; powerups = []; obstacles = []; seaLife = []; enemies = [];
+            oilSpills = []; particles = []; wakes = []; whirlpools = [];
+            player.x = canvas.width / 2 - player.width / 2; player.y = canvas.height / 2 + 150;
+            
+            // Reinicia a lista de perguntas disponíveis de forma independente
+            availableQuestions = [...allQuestions];
+            
+            gameState = "PLAYING";
+        }
+
+        function triggerQuiz() {
+            if (availableQuestions.length > 0) {
+                const randomIndex = Math.floor(Math.random() * availableQuestions.length);
+                currentQuiz = availableQuestions.splice(randomIndex, 1)[0];
+                gameState = "QUIZ";
+            } else {
+                gameState = "QUIZ_END";
+            }
+        }
+
+        function spawnEntities() {
+            let progMult = 1 + (score * 0.002); 
+
+            if (Math.random() < 0.028 * progMult) {
+                trashes.push({ x: Math.random() * (canvas.width - 60) + 30, y: -40, size: 40, speed: (Math.random() * 1.5 + 1.2) * gameSpeedMult, emoji: trashEmojis[Math.floor(Math.random() * trashEmojis.length)], offset: Math.random() * Math.PI * 2 });
+            }
+
+            if (Math.random() < 0.009 * progMult) {
+                let isStorm = Math.random() > 0.7; // 30% chance de ser nuvem de tempestade
+                clouds.push({ x: Math.random() * canvas.width, y: -150, radius: Math.random() * 60 + 80, speed: (Math.random() * 1.2 + 0.6) * gameSpeedMult, isStorm: isStorm, flash: 0 });
+            }
+
+            if (Math.random() < 0.008 * progMult) {
+                oilSpills.push({ x: Math.random() * (canvas.width - 60) + 30, y: -50, size: 70, speed: (Math.random() * 1.3 + 0.8) * gameSpeedMult, offset: Math.random() * Math.PI * 2 });
+            }
+
+            if (Math.random() < 0.007 * progMult) {
+                obstacles.push({ x: Math.random() * (canvas.width - 60) + 30, y: -40, size: 42, speed: (Math.random() * 1.4 + 0.9) * gameSpeedMult, emoji: obstacleEmojis[Math.floor(Math.random() * obstacleEmojis.length)], offset: Math.random() * Math.PI * 2 });
+            }
+
+            if (Math.random() < 0.006 * progMult) {
+                let trapped = Math.random() > 0.6; // 40% chance do animal estar preso
+                seaLife.push({ x: Math.random() * (canvas.width - 60) + 30, y: -40, size: 42, speed: (Math.random() * 1.2 + 0.7) * gameSpeedMult, emoji: seaLifeEmojis[Math.floor(Math.random() * seaLifeEmojis.length)], offset: Math.random() * Math.PI * 2, trapped: trapped });
+            }
+
+            if (Math.random() < 0.006) {
+                const types = [{ id: "BATTERY", emoji: "🔋" }, { id: "MAGNET", emoji: "🧲" }, { id: "TURBO", emoji: "🚀" }];
+                const selected = types[Math.floor(Math.random() * types.length)];
+                powerups.push({ x: Math.random() * (canvas.width - 60) + 30, y: -40, size: 40, speed: (Math.random() * 1.4 + 1.0) * gameSpeedMult, type: selected.id, emoji: selected.emoji, offset: Math.random() * Math.PI * 2 });
+            }
+            
+            // Barco Inimigo (Pesca ilegal)
+            if (Math.random() < 0.002 * progMult) {
+                enemies.push({ x: Math.random() * (canvas.width - 100) + 50, y: -80, width: 60, height: 100, speed: (Math.random() * 2 + 2) * gameSpeedMult });
+            }
+
+            // Redemoinhos
+            if (Math.random() < 0.001 * progMult) {
+                whirlpools.push({ x: Math.random() * (canvas.width - 200) + 100, y: -150, size: 120, speed: 0.5 * gameSpeedMult, rotation: 0 });
+            }
+        }
+
+        function createParticles(x, y, color = "#f1c40f", amount = 20) {
+            for (let i = 0; i < amount; i++) {
+                particles.push({ x: x, y: y, vx: (Math.random() - 0.5) * 12, vy: (Math.random() - 0.5) * 12, life: 1, size: Math.random() * 6 + 2, color: color });
+            }
+        }
+
+        function checkCollision(p, obj) {
+            let s = obj.size || obj.width;
+            return p.x < obj.x + s/2 && p.x + p.width > obj.x - s/2 && p.y < obj.y + s/2 && p.y + p.height > obj.y - s/2;
+        }
+
+        function update() {
+            frameCount++;
+
+            if (gameState === "PLAYING") {
+                gameSpeedMult = 1 + (score * 0.0012);
+
+                // Disparo de Quiz a cada 200kg de lixo
+                if (score >= lastQuizScore + 200) {
+                    lastQuizScore = Math.floor(score / 200) * 200;
+                    triggerQuiz();
+                    draw();
+                    requestAnimationFrame(update);
+                    return;
+                }
+                
+                // Ciclo Dia/Noite
+                let phase = (frameCount % 2400) / 2400; 
+                let darkness = Math.sin(phase * Math.PI * 2); 
+                nightOpacity = darkness < 0 ? Math.abs(darkness) * 0.5 : 0;
+                isNight = nightOpacity > 0.2; 
+
+                // Vento Dinâmico
+                if (frameCount % 600 === 0) windDrift = (Math.random() - 0.5) * 4;
+
+                if (activeEffects.magnet > 0) activeEffects.magnet--;
+                if (activeEffects.turbo > 0) activeEffects.turbo--;
+                if (activeEffects.oilSlow > 0) activeEffects.oilSlow--;
+                if (player.stunned > 0) player.stunned--;
+
+                let currentSpeed = player.baseSpeed;
+                if (activeEffects.turbo > 0) currentSpeed *= 1.6;
+                if (activeEffects.oilSlow > 0) currentSpeed *= 0.45;
+
+                player.dx = 0; player.dy = 0;
+                
+                if (player.stunned === 0) {
+                    if (keys.right) player.dx = currentSpeed;
+                    if (keys.left) player.dx = -currentSpeed;
+                    if (keys.up) player.dy = -currentSpeed;
+                    if (keys.down) player.dy = currentSpeed;
+                }
+
+                // Aplica vento
+                player.x += windDrift;
+
+                let targetTilt = (player.dx / currentSpeed) * 0.25; 
+                player.tilt += (targetTilt - player.tilt) * 0.1;
+
+                player.x += player.dx; player.y += player.dy;
+
+                if (player.x < 0) player.x = 0;
+                if (player.x + player.width > canvas.width) player.x = canvas.width - player.width;
+                if (player.y < 0) player.y = 0;
+                if (player.y + player.height > canvas.height) player.y = canvas.height - player.height;
+
+                if ((player.dx !== 0 || player.dy !== 0) && player.stunned === 0) {
+                    if (frameCount % 3 === 0) {
+                        wakes.push({ x: player.x + player.width / 2, y: player.y + player.height, life: 1, size: 6 + (activeEffects.turbo>0?4:0) });
+                    }
+                    battery -= (activeEffects.turbo > 0 ? 0.015 : 0.03);
+                }
+
+                spawnEntities();
+
+                // Nuvens e Tempestades
+                player.inCloud = false;
+                for (let i = 0; i < clouds.length; i++) {
+                    clouds[i].y += clouds[i].speed;
+                    let dist = Math.hypot((player.x + player.width/2) - clouds[i].x, (player.y + player.height/2) - clouds[i].y);
+                    if (dist < clouds[i].radius * 1.3) {
+                        player.inCloud = true;
+                        if (clouds[i].isStorm && Math.random() < 0.005 && player.stunned === 0) {
+                            player.stunned = 90; // 1.5s stun
+                            clouds[i].flash = 10;
+                            playSound('lightning');
+                            createParticles(player.x + player.width/2, player.y, "#f1c40f", 40);
+                        }
+                    }
+                    if (clouds[i].flash > 0) clouds[i].flash--;
+                    if (clouds[i].y - clouds[i].radius > canvas.height) { clouds.splice(i, 1); i--; }
+                }
+
+                // Recarga de bateria baseada no upgrade Solar
+                let solarPower = 0.07 + (upgrades.solar - 1) * 0.03;
+                if (player.inCloud) { battery -= 0.15; } 
+                else if (!isNight) { battery += solarPower; } 
+                else { battery -= 0.04; }
+
+                if (battery > getMaxBattery()) battery = getMaxBattery();
+                if (battery <= 0) { 
+                    battery = 0; gameState = "GAMEOVER"; 
+                    totalScrap += score; saveShop();
+                }
+
+                // Inimigos (Barco de Pesca)
+                for (let i = 0; i < enemies.length; i++) {
+                    enemies[i].y += enemies[i].speed;
+                    if (checkCollision(player, {x: enemies[i].x + enemies[i].width/2, y: enemies[i].y + enemies[i].height/2, size: enemies[i].width})) {
+                        battery -= (15 - upgrades.hull * 2); playSound('hit');
+                        player.y += 30;
+                        createParticles(enemies[i].x, enemies[i].y, "#c0392b", 30);
+                    }
+                    if (enemies[i].y > canvas.height + 100) { enemies.splice(i, 1); i--; }
+                }
+
+                // Redemoinhos
+                for (let i = 0; i < whirlpools.length; i++) {
+                    whirlpools[i].y += whirlpools[i].speed;
+                    whirlpools[i].rotation += 0.05;
+                    let dx = whirlpools[i].x - (player.x + player.width/2);
+                    let dy = whirlpools[i].y - (player.y + player.height/2);
+                    let dist = Math.hypot(dx, dy);
+                    if (dist < whirlpools[i].size) {
+                        player.x += (dx / dist) * 2; player.y += (dy / dist) * 2;
+                        battery -= 0.1; // Drena extra
+                    }
+                    if (whirlpools[i].y > canvas.height + 200) { whirlpools.splice(i, 1); i--; }
+                }
+
+                // Óleo
+                for (let i = 0; i < oilSpills.length; i++) {
+                    oilSpills[i].y += oilSpills[i].speed;
+                    if (checkCollision(player, oilSpills[i])) {
+                        activeEffects.oilSlow = 240; playSound('hit');
+                        createParticles(oilSpills[i].x, oilSpills[i].y, "#1a1a1a", 30);
+                        oilSpills.splice(i, 1); i--; continue;
+                    }
+                    if (oilSpills[i].y > canvas.height + 50) { oilSpills.splice(i, 1); i--; }
+                }
+
+                // Lixo
+                for (let i = 0; i < trashes.length; i++) {
+                    if (activeEffects.magnet > 0) {
+                        let pdx = (player.x + player.width/2) - trashes[i].x; let pdy = (player.y + player.height/2) - trashes[i].y;
+                        let dist = Math.hypot(pdx, pdy);
+                        if (dist < 350) { trashes[i].x += (pdx / dist) * 10; trashes[i].y += (pdy / dist) * 10; } 
+                        else { trashes[i].y += trashes[i].speed; }
+                    } else { trashes[i].y += trashes[i].speed; }
+
+                    if (checkCollision(player, trashes[i])) {
+                        score += 10; playSound('coin');
+                        if (score > highScore) { highScore = score; isNewRecord = true; localStorage.setItem("ocean_rescue_highscore", highScore); }
+                        createParticles(trashes[i].x, trashes[i].y, "#00d2ff");
+                        trashes.splice(i, 1); i--; continue;
+                    }
+                    if (trashes[i].y > canvas.height + 40) { trashes.splice(i, 1); i--; }
+                }
+
+                // Obstáculos
+                for (let i = 0; i < obstacles.length; i++) {
+                    obstacles[i].y += obstacles[i].speed;
+                    if (checkCollision(player, obstacles[i])) {
+                        let damage = Math.max(5, 20 - (upgrades.hull - 1) * 5); // Casco reduz dano
+                        battery -= damage; playSound('hit');
+                        player.y = Math.min(canvas.height - player.height, player.y + 50); 
+                        createParticles(obstacles[i].x, obstacles[i].y, "#ecf0f1", 40);
+                        obstacles.splice(i, 1); i--; continue;
+                    }
+                    if (obstacles[i].y > canvas.height + 40) { obstacles.splice(i, 1); i--; }
+                }
+
+                // Vida Marinha (Resgate ou Dano)
+                for (let i = 0; i < seaLife.length; i++) {
+                    seaLife[i].y += seaLife[i].speed;
+                    seaLife[i].x += Math.sin(frameCount * 0.05 + seaLife[i].offset) * 2;
+                    if (checkCollision(player, seaLife[i])) {
+                        let currentVel = Math.abs(player.dx) + Math.abs(player.dy);
+                        if (seaLife[i].trapped && currentVel < 4) {
+                            // Resgate bem sucedido (devagar)
+                            score += 50; battery = Math.min(getMaxBattery(), battery + 10);
+                            playSound('rescue'); createParticles(seaLife[i].x, seaLife[i].y, "#2ecc71", 30);
+                        } else {
+                            // Atropelou
+                            score = Math.max(0, score - 30); playSound('hit');
+                            createParticles(seaLife[i].x, seaLife[i].y, "#e74c3c"); 
+                        }
+                        seaLife.splice(i, 1); i--; continue;
+                    }
+                    if (seaLife[i].y > canvas.height + 40) { seaLife.splice(i, 1); i--; }
+                }
+
+                // Powerups
+                for (let i = 0; i < powerups.length; i++) {
+                    powerups[i].y += powerups[i].speed;
+                    if (checkCollision(player, powerups[i])) {
+                        playSound('coin');
+                        if (powerups[i].type === "BATTERY") { battery = Math.min(getMaxBattery(), battery + 40); createParticles(powerups[i].x, powerups[i].y, "#2ecc71"); } 
+                        else if (powerups[i].type === "MAGNET") { activeEffects.magnet = 480; createParticles(powerups[i].x, powerups[i].y, "#9b59b6"); } 
+                        else if (powerups[i].type === "TURBO") { activeEffects.turbo = 360; createParticles(powerups[i].x, powerups[i].y, "#f39c12"); }
+                        powerups.splice(i, 1); i--; continue;
+                    }
+                    if (powerups[i].y > canvas.height + 40) { powerups.splice(i, 1); i--; }
+                }
+
+                particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life -= 0.03; });
+                particles = particles.filter(p => p.life > 0);
+                wakes.forEach(w => { w.y += 1.5; w.size += 0.8; w.life -= 0.02; });
+                wakes = wakes.filter(w => w.life > 0);
+            }
+
+            draw();
+            requestAnimationFrame(update);
+        }
+
+        function drawBoat(x, y, w, h, inCloud, isStunned) {
+            ctx.save();
+            ctx.translate(x + w/2, y + h/2);
+            ctx.rotate(player.tilt);
+            
+            ctx.shadowColor = "rgba(0,0,0,0.5)"; ctx.shadowBlur = 12; ctx.shadowOffsetX = -player.tilt * 10; ctx.shadowOffsetY = 8;
+            let dx = -w/2; let dy = -h/2;
+
+            if (isStunned) { ctx.globalAlpha = 0.5 + Math.sin(frameCount * 0.5) * 0.5; }
+
+            ctx.fillStyle = inCloud || isNight ? "#7f8c8d" : "#ecf0f1";
+            ctx.beginPath(); ctx.moveTo(0, dy); ctx.lineTo(w/2, dy + h * 0.2); ctx.lineTo(w/2 - 2, dy + h); ctx.lineTo(dx + 2, dy + h); ctx.lineTo(dx, dy + h * 0.2); ctx.closePath(); ctx.fill();
+            
+            ctx.fillStyle = inCloud || isNight ? "#556b6b" : "#bdc3c7";
+            ctx.fillRect(dx, dy + h * 0.2, 5, h * 0.8); ctx.fillRect(w/2 - 5, dy + h * 0.2, 5, h * 0.8);
+
+            // Cor do painel muda com upgrade
+            ctx.fillStyle = upgrades.solar > 1 ? "#9b59b6" : (inCloud || isNight ? "#1a252f" : "#3498db");
+            ctx.fillRect(dx + 5, dy + h * 0.25, w - 10, h * 0.55);
+
+            ctx.fillStyle = "#d35400"; ctx.beginPath(); ctx.roundRect(dx + 8, dy + h * 0.82, w - 16, h * 0.15, 3); ctx.fill();
+            
+            if (isStunned) {
+                ctx.font = "30px Arial"; ctx.fillText("⚡", 0, 0);
+            }
+            ctx.restore();
+        }
+
+        function drawEntity(arr, size = 42, checkTrapped = false) {
+            ctx.save(); ctx.font = `${size}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            arr.forEach(item => {
+                let floatY = Math.sin(frameCount * 0.06 + item.offset) * 6;
+                ctx.fillStyle = "rgba(0, 15, 35, 0.4)";
+                ctx.beginPath(); ctx.ellipse(item.x, item.y + size/2.5, size/2.5, size/6, 0, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = "#ffffff";
+                ctx.fillText(item.emoji, item.x, item.y + floatY);
+                if (checkTrapped && item.trapped) {
+                    ctx.font = `${size * 0.8}px Arial`; ctx.fillText("🥅", item.x, item.y + floatY); ctx.font = `${size}px Arial`;
+                }
+            });
+            ctx.restore();
+        }
+
+        // Função auxiliar para quebrar linhas longas no Quiz
+        function wrapText(context, text, x, y, maxWidth, lineHeight) {
+            let words = text.split(' ');
+            let line = '';
+
+            for (let n = 0; n < words.length; n++) {
+                let testLine = line + words[n] + ' ';
+                let metrics = context.measureText(testLine);
+                let testWidth = metrics.width;
+                if (testWidth > maxWidth && n > 0) {
+                    context.fillText(line, x, y);
+                    line = words[n] + ' ';
+                    y += lineHeight;
+                } else {
+                    line = testLine;
+                }
+            }
+            context.fillText(line, x, y);
+            return y;
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 1. ONDAS E REDEMOINHOS
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.1)"; ctx.lineWidth = 3;
+            for (let j = -20; j < canvas.height; j += 80) {
+                ctx.beginPath();
+                for (let i = 0; i <= canvas.width; i += 30) { ctx.lineTo(i, j + Math.sin((i + frameCount * 0.5) * 0.01) * 15 + (frameCount * 0.2) % 80); }
+                ctx.stroke();
+            }
+            
+            ctx.save();
+            whirlpools.forEach(w => {
+                ctx.translate(w.x, w.y); ctx.rotate(w.rotation);
+                ctx.strokeStyle = "rgba(0, 210, 255, 0.3)"; ctx.lineWidth = 4;
+                ctx.beginPath(); ctx.arc(0, 0, w.size * 0.8, 0, Math.PI * 1.5); ctx.stroke();
+                ctx.beginPath(); ctx.arc(0, 0, w.size * 0.5, Math.PI, Math.PI * 2.5); ctx.stroke();
+                ctx.rotate(-w.rotation); ctx.translate(-w.x, -w.y);
+            });
+            ctx.restore();
+
+            // 2. NOITE
+            if (nightOpacity > 0) {
+                ctx.fillStyle = `rgba(5, 10, 20, ${nightOpacity * 1.2})`; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#fff";
+                stars.forEach(s => {
+                    ctx.globalAlpha = Math.abs(Math.sin(frameCount * 0.02 + s.twinkle)) * nightOpacity;
+                    ctx.beginPath(); ctx.arc(s.x, s.y, s.size, 0, Math.PI*2); ctx.fill();
+                });
+                ctx.globalAlpha = 1.0;
+            }
+
+            wakes.forEach(w => { ctx.fillStyle = `rgba(236, 240, 241, ${w.life * 0.4})`; ctx.beginPath(); ctx.arc(w.x, w.y, w.size, 0, Math.PI*2); ctx.fill(); });
+
+            // 3. ÓLEO
+            oilSpills.forEach(oil => {
+                ctx.fillStyle = "rgba(20, 25, 30, 0.85)"; ctx.beginPath(); ctx.ellipse(oil.x, oil.y, 45, 25, oil.offset + (frameCount * 0.005), 0, Math.PI * 2); ctx.fill();
+            });
+
+            // 4. ENTIDADES
+            drawEntity(trashes, 40); drawEntity(obstacles, 44); drawEntity(seaLife, 46, true);
+            
+            // Inimigos (Pesca Ilegal)
+            enemies.forEach(e => {
+                ctx.fillStyle = "#2c3e50"; ctx.fillRect(e.x, e.y, e.width, e.height);
+                ctx.fillStyle = "#e74c3c"; ctx.fillRect(e.x+10, e.y+20, e.width-20, e.height-40);
+                ctx.font = "24px Arial"; ctx.fillText("🏴‍☠️", e.x+e.width/2, e.y+e.height/2);
+            });
+
+            powerups.forEach(p => {
+                let floatY = Math.sin(frameCount * 0.08 + p.offset) * 8 - 4;
+                let color = p.type === "MAGNET" ? "#9b59b6" : p.type === "TURBO" ? "#f39c12" : "#2ecc71";
+                ctx.shadowColor = color; ctx.shadowBlur = 15; ctx.fillStyle = color;
+                ctx.beginPath(); ctx.arc(p.x, p.y + floatY, 26, 0, Math.PI * 2); ctx.fill();
+                ctx.shadowBlur = 0; ctx.fillStyle = "#ffffff"; ctx.font = "30px Arial"; ctx.fillText(p.emoji, p.x, p.y + floatY);
+            });
+
+            drawBoat(player.x, player.y, player.width, player.height, player.inCloud, player.stunned > 0);
+
+            particles.forEach(p => { ctx.fillStyle = p.color; ctx.globalAlpha = p.life; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill(); });
+            ctx.globalAlpha = 1.0;
+
+            clouds.forEach(c => {
+                ctx.fillStyle = c.isStorm ? "rgba(44, 62, 80, 0.95)" : (isNight ? "rgba(60, 70, 80, 0.9)" : "rgba(255, 255, 255, 0.95)");
+                if(c.flash > 0) ctx.fillStyle = "#fff";
+                ctx.beginPath(); ctx.arc(c.x, c.y, c.radius, 0, Math.PI * 2);
+                ctx.arc(c.x - c.radius * 0.6, c.y + c.radius * 0.2, c.radius * 0.7, 0, Math.PI * 2);
+                ctx.arc(c.x + c.radius * 0.6, c.y + c.radius * 0.2, c.radius * 0.8, 0, Math.PI * 2);
+                ctx.fill();
+                if(c.isStorm && c.flash === 0) { ctx.font = "40px Arial"; ctx.fillText("⚡", c.x, c.y + 20); }
+            });
+
+            // --- MENUS E INTERFACE ---
+            if (gameState === "MENU") {
+                ctx.fillStyle = "rgba(10, 25, 40, 0.85)"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#00d2ff"; ctx.font = "bold 70px 'Segoe UI', sans-serif"; ctx.textAlign = "center";
+                ctx.fillText("RESGATE EM ALTO MAR 🌊", canvas.width / 2, 180);
+                
+                ctx.fillStyle = "#ecf0f1"; ctx.font = "26px 'Segoe UI', sans-serif";
+                ctx.fillText("Recolha lixo, salve animais presos e faça upgrades no barco!", canvas.width / 2, 230);
+
+                ctx.fillStyle = "#f1c40f"; ctx.font = "bold 28px 'Segoe UI', sans-serif";
+                ctx.fillText(`🏆 Recorde: ${highScore} kg  |  💰 Sucata: ${totalScrap} kg`, canvas.width / 2, 310);
+
+                ctx.fillStyle = "rgba(255, 255, 255, 0.05)"; ctx.beginPath(); ctx.roundRect(canvas.width/2 - 400, 360, 800, 320, 20); ctx.fill();
+                ctx.fillStyle = "#00d2ff"; ctx.font = "bold 24px 'Segoe UI', sans-serif"; ctx.fillText("DICAS IMPORTANTES", canvas.width / 2, 400);
+                
+                ctx.font = "22px 'Segoe UI', sans-serif"; ctx.fillStyle = "#ecf0f1"; ctx.textAlign = "left"; let tX = canvas.width/2 - 350;
+                ctx.fillText("🐢 Animais com rede (🥅): Aproxime-se DEVAGAR para resgatá-los!", tX, 450);
+                ctx.fillText("⚡ Tempestades e Redemoinhos sugam você. Use o turbo!", tX, 490);
+                ctx.fillText("🏴‍☠️ Fuja dos barcos piratas, eles danificam seu casco.", tX, 530);
+                ctx.fillText("💨 O vento pode te empurrar aleatoriamente.", tX, 570);
+                ctx.fillText("⬆️ Pressione 'S' aqui no Menu para abrir a LOJA de Upgrades.", tX, 610);
+
+                ctx.textAlign = "center"; ctx.fillStyle = "#2ecc71"; ctx.beginPath(); ctx.roundRect(canvas.width/2 - 220, 720, 440, 70, 35); ctx.fill();
+                ctx.fillStyle = "#fff"; ctx.font = "bold 28px 'Segoe UI', sans-serif"; ctx.fillText("Pressione ENTER para Iniciar", canvas.width / 2, 765);
+            }
+            
+            if (gameState === "SHOP") {
+                ctx.fillStyle = "rgba(10, 25, 40, 0.95)"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#f1c40f"; ctx.font = "bold 60px 'Segoe UI', sans-serif"; ctx.textAlign = "center";
+                ctx.fillText("🛠️ OFICINA DO BARCO 🛠️", canvas.width / 2, 150);
+                ctx.font = "30px 'Segoe UI'"; ctx.fillText(`Sucata Disponível: ${totalScrap} kg`, canvas.width / 2, 220);
+
+                let costBat = upgrades.battery * 150; let costSol = upgrades.solar * 150; let costHul = upgrades.hull * 150;
+                
+                ctx.fillStyle = "rgba(255,255,255,0.1)"; ctx.textAlign="left";
+                
+                ctx.fillRect(canvas.width/2 - 350, 300, 700, 100);
+                ctx.fillStyle = "#ecf0f1"; ctx.fillText(`[1] 🔋 Bateria Max (Nv ${upgrades.battery}) -> Custo: ${costBat} kg`, canvas.width/2 - 320, 360);
+                
+                ctx.fillStyle = "rgba(255,255,255,0.1)"; ctx.fillRect(canvas.width/2 - 350, 420, 700, 100);
+                ctx.fillStyle = "#ecf0f1"; ctx.fillText(`[2] ☀️ Painel Solar (Nv ${upgrades.solar}) -> Custo: ${costSol} kg`, canvas.width/2 - 320, 480);
+                
+                ctx.fillStyle = "rgba(255,255,255,0.1)"; ctx.fillRect(canvas.width/2 - 350, 540, 700, 100);
+                ctx.fillStyle = "#ecf0f1"; ctx.fillText(`[3] 🛡️ Casco Reforçado (Nv ${upgrades.hull}) -> Custo: ${costHul} kg`, canvas.width/2 - 320, 600);
+
+                ctx.textAlign = "center"; ctx.fillStyle = "#e74c3c"; ctx.fillText("Pressione ENTER para Voltar", canvas.width / 2, 750);
+            }
+
+            if (gameState === "QUIZ" && currentQuiz) {
+                ctx.fillStyle = "rgba(10, 20, 35, 0.92)"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "rgba(255, 255, 255, 0.05)"; ctx.beginPath(); ctx.roundRect(canvas.width/2 - 550, 150, 1100, 780, 20); ctx.fill();
+                
+                ctx.fillStyle = "#00d2ff"; ctx.font = "bold 44px 'Segoe UI', sans-serif"; ctx.textAlign = "center";
+                ctx.fillText("🧩 DESAFIO ECOLÓGICO! 🧩", canvas.width / 2, 230);
+                
+                ctx.fillStyle = "#f1c40f"; ctx.font = "bold 24px 'Segoe UI', sans-serif";
+                ctx.fillText("(Acerte para recarregar sua bateria!)", canvas.width / 2, 275);
+
+                ctx.fillStyle = "#ecf0f1"; ctx.font = "bold 26px 'Segoe UI', sans-serif";
+                let lastY = wrapText(ctx, currentQuiz.text, canvas.width / 2, 340, 1000, 36);
+
+                let optY = Math.max(lastY + 50, 470);
+                ctx.font = "22px 'Segoe UI', sans-serif"; ctx.textAlign = "left";
+                currentQuiz.options.forEach((opt) => {
+                    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+                    ctx.beginPath(); ctx.roundRect(canvas.width/2 - 480, optY - 28, 960, 55, 10); ctx.fill();
+                    ctx.fillStyle = "#00d2ff";
+                    wrapText(ctx, opt, canvas.width / 2 - 460, optY, 920, 28);
+                    optY += 75;
+                });
+
+                ctx.textAlign = "center"; ctx.fillStyle = "#e67e22"; ctx.font = "bold 26px 'Segoe UI', sans-serif";
+                ctx.fillText("Pressione A, B, C ou D no seu teclado para responder!", canvas.width / 2, 880);
+            }
+
+            if (gameState === "QUIZ_END") {
+                ctx.fillStyle = "rgba(10, 20, 35, 0.95)"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "rgba(255, 255, 255, 0.05)"; ctx.beginPath(); ctx.roundRect(canvas.width/2 - 450, 250, 900, 500, 20); ctx.fill();
+
+                ctx.fillStyle = "#2ecc71"; ctx.font = "bold 50px 'Segoe UI', sans-serif"; ctx.textAlign = "center";
+                ctx.fillText("🎉 PARABÉNS! 🎉", canvas.width / 2, 340);
+                
+                ctx.fillStyle = "#ecf0f1"; ctx.font = "28px 'Segoe UI', sans-serif";
+                ctx.fillText("Você respondeu a todas as perguntas ambientais!", canvas.width / 2, 410);
+                ctx.fillText("O que você deseja fazer agora?", canvas.width / 2, 470);
+
+                ctx.fillStyle = "#00d2ff"; ctx.font = "bold 26px 'Segoe UI', sans-serif";
+                ctx.fillText("Pressione [1] para Continuar Jogando", canvas.width / 2, 570);
+                ctx.fillStyle = "#e74c3c";
+                ctx.fillText("Pressione [2] para Encerrar a Partida", canvas.width / 2, 630);
+            }
+
+            if (gameState === "PLAYING") {
+                ctx.fillStyle = "rgba(10, 30, 50, 0.7)"; ctx.beginPath(); ctx.roundRect(30, 30, 520, 95, 20); ctx.fill(); 
+                ctx.fillStyle = "#00d2ff"; ctx.font = "bold 28px 'Segoe UI', sans-serif"; ctx.textAlign = "left";
+                ctx.fillText(`♻️ Lixo: ${score} kg`, 50, 65);
+                ctx.fillStyle = "#f1c40f"; ctx.font = "bold 20px 'Segoe UI', sans-serif";
+                ctx.fillText(`💰 Sucata: ${totalScrap}`, 280, 65);
+
+                let barColor = battery > (getMaxBattery()*0.5) ? "#2ecc71" : (battery > (getMaxBattery()*0.2) ? "#f1c40f" : "#e74c3c");
+                ctx.fillStyle = "rgba(255,255,255,0.2)"; ctx.beginPath(); ctx.roundRect(90, 85, 300, 25, 12); ctx.fill();
+                ctx.fillStyle = barColor;
+                if (battery > 0) { ctx.beginPath(); ctx.roundRect(90, 85, (battery / getMaxBattery()) * 300, 25, 12); ctx.fill(); }
+                
+                ctx.fillStyle = "#fff"; ctx.font = "16px Arial"; ctx.fillText(`${Math.floor(battery)}/${getMaxBattery()}`, 210, 103);
+            }
+
+            if (gameState === "GAMEOVER") {
+                ctx.fillStyle = "rgba(10, 20, 35, 0.9)"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = "#e74c3c"; ctx.font = "bold 80px 'Segoe UI', sans-serif"; ctx.textAlign = "center";
+                ctx.fillText("FIM DE JOGO", canvas.width / 2, canvas.height / 2 - 90);
+                
+                ctx.fillStyle = "#ecf0f1"; ctx.font = "32px 'Segoe UI', sans-serif";
+                ctx.fillText(`Você recolheu ${score} kg de lixo e ganhou +${score} de sucata!`, canvas.width / 2, canvas.height / 2 - 10);
+
+                ctx.fillStyle = "#0077b6"; ctx.beginPath(); ctx.roundRect(canvas.width/2 - 200, canvas.height/2 + 120, 400, 65, 32); ctx.fill();
+                ctx.fillStyle = "#fff"; ctx.font = "bold 24px 'Segoe UI', sans-serif"; ctx.fillText("Pressione ENTER para Menu", canvas.width / 2, canvas.height / 2 + 162);
+            }
+        }
+        update();
+    </script>
+</body>
+</html>
